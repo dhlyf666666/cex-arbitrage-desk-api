@@ -1,0 +1,27 @@
+name: ArbitrageOS Read-Only Desk-API CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-desk-api:
+    name: Format, Clippy (-D warnings) & Route Isolation Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy strict lints
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Run read-only isolation tests
+        run: cargo test

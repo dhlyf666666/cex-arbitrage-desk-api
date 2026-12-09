@@ -16,6 +16,27 @@ use crate::auth::{extract_bearer_token, verify_desk_session};
 use crate::config::{CLUSTER_TOKEN_HEADER, DESK_SESSION_TTL_MS};
 use crate::models::{DeskAppState, DeskLoginPayload, DeskSession, RbacUserPublic, WsTokenQuery};
 
+async fn desk_security_headers_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(
+        "x-content-type-options",
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        "x-frame-options",
+        axum::http::HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        "referrer-policy",
+        axum::http::HeaderValue::from_static("no-referrer"),
+    );
+    res
+}
+
 pub fn build_desk_router(state: DeskAppState) -> Router {
     Router::new()
         .route("/", get(desk_discovery))
@@ -28,6 +49,7 @@ pub fn build_desk_router(state: DeskAppState) -> Router {
         .route("/api/desk/state", get(desk_state))
         .route("/api/desk/fleet", get(desk_fleet))
         .route("/api/desk/export/executions.csv", get(desk_export_csv))
+        .layer(axum::middleware::from_fn(desk_security_headers_middleware))
         .layer(CorsLayer::permissive())
         .with_state(state)
 }

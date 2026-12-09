@@ -22,8 +22,16 @@ pub struct DeskCliArgs {
 }
 
 pub fn resolve_cluster_secret() -> String {
-    env::var("ARB_CLUSTER_SECRET")
+    match env::var("ARB_CLUSTER_SECRET")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "arb-cluster-hmac-v3-default".to_string())
+    {
+        Some(secret) => secret,
+        None => {
+            tracing::warn!(
+                "ARB_CLUSTER_SECRET is not set — falling back to local development cluster secret. Configure ARB_CLUSTER_SECRET in production!"
+            );
+            "arb-cluster-hmac-v3-default".to_string()
+        }
+    }
 }
