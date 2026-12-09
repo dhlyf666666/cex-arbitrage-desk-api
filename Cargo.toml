@@ -4,6 +4,11 @@ version = "4.0.0"
 edition = "2021"
 license = "MIT"
 description = "ArbitrageOS Standalone Read-Only Observation Desk API Service (:8081) — Zero Trading, Zero Vault, Zero Admin Code"
+repository = "https://github.com/dhlyf666666/cex-arbitrage-desk-api"
+
+[lib]
+name = "cex_arbitrage_desk_api"
+path = "src/lib.rs"
 
 [[bin]]
 name = "arb-desk-api"
