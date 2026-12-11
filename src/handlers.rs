@@ -13,8 +13,30 @@ use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
 use crate::auth::{extract_bearer_token, verify_desk_session};
-use crate::config::{CLUSTER_TOKEN_HEADER, DESK_SESSION_TTL_MS};
+use crate::config::{attach_cluster_hmac_headers, DESK_SESSION_TTL_MS, DESK_WS_TICKET_TTL_MS};
 use crate::models::{DeskAppState, DeskLoginPayload, DeskSession, RbacUserPublic, WsTokenQuery};
+
+/// 根据环境变量 `ARB_ALLOWED_ORIGINS` 构建观测端跨域白名单策略。
+fn build_desk_cors_layer() -> CorsLayer {
+    use axum::http::{HeaderValue, Method};
+    use tower_http::cors::AllowOrigin;
+
+    if let Ok(raw) = std::env::var("ARB_ALLOWED_ORIGINS") {
+        let origins: Vec<HeaderValue> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "*")
+            .filter_map(|s| HeaderValue::from_str(s).ok())
+            .collect();
+        if !origins.is_empty() {
+            return CorsLayer::new()
+                .allow_origin(AllowOrigin::list(origins))
+                .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT]);
+        }
+    }
+    CorsLayer::permissive()
+}
 
 async fn desk_security_headers_middleware(
     req: axum::extract::Request,
@@ -46,11 +68,12 @@ pub fn build_desk_router(state: DeskAppState) -> Router {
         .route("/api/desk/auth/login", post(desk_login))
         .route("/api/desk/auth/me", get(desk_auth_me))
         .route("/api/desk/auth/logout", post(desk_logout))
+        .route("/api/desk/auth/ws-ticket", post(desk_issue_ws_ticket))
         .route("/api/desk/state", get(desk_state))
         .route("/api/desk/fleet", get(desk_fleet))
         .route("/api/desk/export/executions.csv", get(desk_export_csv))
         .layer(axum::middleware::from_fn(desk_security_headers_middleware))
-        .layer(CorsLayer::permissive())
+        .layer(build_desk_cors_layer())
         .with_state(state)
 }
 
@@ -98,13 +121,15 @@ async fn desk_login(
         "{}/api/v1/cluster/internal/auth-verify",
         state.upstream_base
     );
-    match state
-        .http_client
-        .post(&verify_url)
-        .header(CLUSTER_TOKEN_HEADER, &state.cluster_secret)
-        .json(&json!({ "username": req.username, "password": req.password }))
-        .send()
-        .await
+    match attach_cluster_hmac_headers(
+        state.http_client.post(&verify_url),
+        &state.cluster_secret,
+        "POST",
+        "/api/v1/cluster/internal/auth-verify",
+    )
+    .json(&json!({ "username": req.username, "password": req.password }))
+    .send()
+    .await
     {
         Ok(resp) if resp.status().is_success() => {
             let Ok(body) = resp.json::<Value>().await else {
@@ -136,7 +161,7 @@ async fn desk_login(
                 created_at_ms: now,
                 expires_at_ms: now + DESK_SESSION_TTL_MS,
             };
-            state.sessions.insert(token, sess.clone());
+            state.store_session(&token, sess.clone());
 
             (
                 StatusCode::OK,
@@ -196,9 +221,34 @@ async fn desk_auth_me(headers: HeaderMap, State(state): State<DeskAppState>) -> 
 
 async fn desk_logout(headers: HeaderMap, State(state): State<DeskAppState>) -> impl IntoResponse {
     if let Some(tok) = extract_bearer_token(&headers) {
-        state.sessions.remove(&tok);
+        state.remove_session_by_token(&tok);
     }
     Json(json!({ "ok": true, "message": "Signed out from Observation Desk" }))
+}
+
+/// 签发观测端有效期 30 秒、单次核销的 WebSocket / CSV 下载临时票据。
+async fn desk_issue_ws_ticket(
+    headers: HeaderMap,
+    State(state): State<DeskAppState>,
+) -> impl IntoResponse {
+    let tok = extract_bearer_token(&headers);
+    let sess = match verify_desk_session(tok.as_deref(), &state).await {
+        Ok(s) => s,
+        Err(err) => return err.into_response(),
+    };
+    let now = Utc::now().timestamp_millis();
+    let mut rnd = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut rnd);
+    let raw_ticket = format!("desk-tkt-{}-{}", Uuid::new_v4(), hex::encode(rnd));
+    let mut tkt_sess = sess;
+    tkt_sess.expires_at_ms = now + DESK_WS_TICKET_TTL_MS;
+    state.store_session(&raw_ticket, tkt_sess);
+    Json(json!({
+        "ok": true,
+        "ticket": raw_ticket,
+        "expires_in_secs": 30
+    }))
+    .into_response()
 }
 
 async fn desk_state(headers: HeaderMap, State(state): State<DeskAppState>) -> impl IntoResponse {
@@ -229,7 +279,10 @@ async fn desk_export_csv(
     Query(q): Query<WsTokenQuery>,
     State(state): State<DeskAppState>,
 ) -> impl IntoResponse {
-    let tok = q.token.or_else(|| extract_bearer_token(&headers));
+    let tok = q
+        .ticket
+        .or(q.token)
+        .or_else(|| extract_bearer_token(&headers));
     if let Err(err) = verify_desk_session(tok.as_deref(), &state).await {
         return err.into_response();
     }
@@ -237,12 +290,14 @@ async fn desk_export_csv(
         "{}/api/v1/cluster/internal/desk-executions.csv",
         state.upstream_base
     );
-    match state
-        .http_client
-        .get(&csv_url)
-        .header(CLUSTER_TOKEN_HEADER, &state.cluster_secret)
-        .send()
-        .await
+    match attach_cluster_hmac_headers(
+        state.http_client.get(&csv_url),
+        &state.cluster_secret,
+        "GET",
+        "/api/v1/cluster/internal/desk-executions.csv",
+    )
+    .send()
+    .await
     {
         Ok(resp) if resp.status().is_success() => {
             let csv = resp.text().await.unwrap_or_default();
@@ -287,7 +342,10 @@ async fn desk_ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<DeskAppState>,
 ) -> impl IntoResponse {
-    let tok = q.token.or_else(|| extract_bearer_token(&headers));
+    let tok = q
+        .ticket
+        .or(q.token)
+        .or_else(|| extract_bearer_token(&headers));
     if let Err(err) = verify_desk_session(tok.as_deref(), &state).await {
         return err.into_response();
     }

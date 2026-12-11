@@ -12,7 +12,9 @@ use tokio::sync::watch;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
-use cex_arbitrage_desk_api::config::{resolve_cluster_secret, DeskCliArgs};
+use cex_arbitrage_desk_api::config::{
+    resolve_cluster_secret, validate_upstream_transport, DeskCliArgs,
+};
 use cex_arbitrage_desk_api::handlers::build_desk_router;
 use cex_arbitrage_desk_api::models::DeskAppState;
 use cex_arbitrage_desk_api::rcu::RcuSnapshotBroadcaster;
@@ -30,6 +32,7 @@ async fn main() -> Result<()> {
         .init();
 
     let args = DeskCliArgs::parse();
+    validate_upstream_transport(&args.admin_upstream, args.allow_insecure_http)?;
     let http_client = reqwest::Client::builder()
         .timeout(Duration::from_millis(2_500))
         .build()?;

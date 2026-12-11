@@ -58,8 +58,8 @@ async fn test_readonly_desk_api_enforces_bearer_sessions_and_unmounts_admin_rout
 
     let now = Utc::now().timestamp_millis();
     let tok = "desk-sess-unit-test";
-    state.sessions.insert(
-        tok.to_string(),
+    state.store_session(
+        tok,
         DeskSession {
             session_id: "dsid-test".to_string(),
             token: tok.to_string(),
@@ -71,6 +71,7 @@ async fn test_readonly_desk_api_enforces_bearer_sessions_and_unmounts_admin_rout
             expires_at_ms: now + 60_000,
         },
     );
+    assert!(!state.sessions.contains_key(tok));
 
     let ok_state = app
         .clone()

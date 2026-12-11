@@ -3,7 +3,7 @@ use axum::Json;
 use chrono::Utc;
 use serde_json::{json, Value};
 
-use crate::config::CLUSTER_TOKEN_HEADER;
+use crate::config::attach_cluster_hmac_headers;
 use crate::models::{DeskAppState, DeskSession};
 
 pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
@@ -37,7 +37,13 @@ pub async fn verify_desk_session(
     };
 
     let now = Utc::now().timestamp_millis();
-    let Some(sess) = state.sessions.get(tok).map(|e| e.value().clone()) else {
+    let hmac_key = state.hash_token_key(tok);
+    let sess_opt = if tok.starts_with("desk-tkt-") {
+        state.sessions.remove(&hmac_key).map(|(_, v)| v)
+    } else {
+        state.sessions.get(&hmac_key).map(|e| e.value().clone())
+    };
+    let Some(sess) = sess_opt else {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({
@@ -49,7 +55,7 @@ pub async fn verify_desk_session(
     };
 
     if sess.expires_at_ms <= now {
-        state.sessions.remove(tok);
+        state.sessions.remove(&hmac_key);
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({
@@ -61,21 +67,21 @@ pub async fn verify_desk_session(
     }
 
     if !state.upstream_base.is_empty() {
-        let check_url = format!(
-            "{}/api/v1/cluster/internal/user-status/{}",
-            state.upstream_base, sess.username
-        );
-        if let Ok(resp) = state
-            .http_client
-            .get(&check_url)
-            .header(CLUSTER_TOKEN_HEADER, &state.cluster_secret)
-            .send()
-            .await
+        let path = format!("/api/v1/cluster/internal/user-status/{}", sess.username);
+        let check_url = format!("{}{}", state.upstream_base, path);
+        if let Ok(resp) = attach_cluster_hmac_headers(
+            state.http_client.get(&check_url),
+            &state.cluster_secret,
+            "GET",
+            &path,
+        )
+        .send()
+        .await
         {
             if resp.status().is_success() {
                 if let Ok(body) = resp.json::<Value>().await {
                     if body["user"]["enabled"].as_bool() == Some(false) {
-                        state.sessions.remove(tok);
+                        state.sessions.remove(&hmac_key);
                         return Err((
                             StatusCode::UNAUTHORIZED,
                             Json(json!({
@@ -87,7 +93,7 @@ pub async fn verify_desk_session(
                     }
                 }
             } else if resp.status() == StatusCode::NOT_FOUND {
-                state.sessions.remove(tok);
+                state.sessions.remove(&hmac_key);
                 return Err((
                     StatusCode::UNAUTHORIZED,
                     Json(json!({

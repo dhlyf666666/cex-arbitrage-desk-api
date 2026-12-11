@@ -48,6 +48,7 @@ pub struct DeskLoginPayload {
 #[derive(Debug, Default, Deserialize)]
 pub struct WsTokenQuery {
     pub token: Option<String>,
+    pub ticket: Option<String>,
 }
 
 #[derive(Clone)]
@@ -58,4 +59,30 @@ pub struct DeskAppState {
     pub sessions: Arc<DashMap<String, DeskSession>>,
     pub latest_snapshot: Arc<RwLock<Value>>,
     pub rcu_broadcaster: RcuSnapshotBroadcaster,
+}
+
+impl DeskAppState {
+    /// 计算观测端会话令牌或一次性临时票据的不可逆 `HMAC-SHA-256` 存储键。
+    pub fn hash_token_key(&self, raw_token: &str) -> String {
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(self.cluster_secret.as_bytes())
+            .expect("HMAC accepts arbitrary key length");
+        mac.update(b"desk_session_hmac_v1:");
+        mac.update(raw_token.trim().as_bytes());
+        format!("dhmac:{}", hex::encode(mac.finalize().into_bytes()))
+    }
+
+    /// 以 `HMAC-SHA-256` 摘要键保存会话，并擦除服务端结构体内原始 `token` 字段。
+    pub fn store_session(&self, raw_token: &str, mut sess: DeskSession) {
+        let key = self.hash_token_key(raw_token);
+        sess.token = String::new();
+        self.sessions.insert(key, sess);
+    }
+
+    /// 按原始令牌计算 `HMAC-SHA-256` 摘要键并移除会话。
+    pub fn remove_session_by_token(&self, raw_token: &str) {
+        let key = self.hash_token_key(raw_token);
+        self.sessions.remove(&key);
+    }
 }
