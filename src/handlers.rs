@@ -349,20 +349,66 @@ async fn desk_ws_handler(
     if let Err(err) = verify_desk_session(tok.as_deref(), &state).await {
         return err.into_response();
     }
-    ws.on_upgrade(move |socket| stream_desk_ws(socket, state))
+    let initial_view = crate::ws_scope::normalize_view_id(q.view.as_deref());
+    ws.on_upgrade(move |socket| stream_desk_ws(socket, state, initial_view))
         .into_response()
 }
 
-async fn stream_desk_ws(mut socket: WebSocket, state: DeskAppState) {
-    let mut sub = state.rcu_broadcaster.subscribe();
-    let first = state.rcu_broadcaster.latest_cached_json();
-    if !first.is_empty() && socket.send(Message::Text((*first).clone())).await.is_err() {
-        return;
+/// 处理观测端 WebSocket 上行视图切换订阅指令或客户端关闭事件；返回 `false` 时结束当前连接。
+async fn handle_desk_ws_incoming(
+    incoming: Option<Result<Message, axum::Error>>,
+    socket: &mut WebSocket,
+    state: &DeskAppState,
+    cursor: &mut crate::ws_scope::WsScopedCursor,
+) -> bool {
+    match incoming {
+        Some(Ok(Message::Text(txt))) => {
+            let Some(next_view) = crate::ws_scope::parse_ws_subscribe_view(&txt) else {
+                return true;
+            };
+            cursor.switch_view(next_view);
+            let latest = state.rcu_broadcaster.latest_cached_json();
+            if let Some(payload) = cursor.build_immediate_frame(&latest) {
+                return socket.send(Message::Text(payload)).await.is_ok();
+            }
+            true
+        }
+        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => false,
+        _ => true,
     }
-    while sub.rx.changed().await.is_ok() {
-        let frame = Arc::clone(&sub.rx.borrow_and_update());
-        if !frame.is_empty() && socket.send(Message::Text((*frame).clone())).await.is_err() {
-            break;
+}
+
+async fn stream_desk_ws(
+    mut socket: WebSocket,
+    state: DeskAppState,
+    initial_view: Option<String>,
+) {
+    let mut sub = state.rcu_broadcaster.subscribe();
+    let mut cursor = crate::ws_scope::WsScopedCursor::new(initial_view);
+    let first = state.rcu_broadcaster.latest_cached_json();
+    if let Some(payload) = cursor.build_immediate_frame(&first) {
+        if socket.send(Message::Text(payload)).await.is_err() {
+            return;
+        }
+    }
+    loop {
+        tokio::select! {
+            incoming = socket.recv() => {
+                if !handle_desk_ws_incoming(incoming, &mut socket, &state, &mut cursor).await {
+                    break;
+                }
+            }
+            changed = sub.rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let frame = Arc::clone(&sub.rx.borrow_and_update());
+                if let Some(payload) = cursor.build_periodic_frame(&frame) {
+                    if socket.send(Message::Text(payload)).await.is_err() {
+                        break;
+                    }
+                }
+            }
         }
     }
 }

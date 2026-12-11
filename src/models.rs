@@ -49,6 +49,8 @@ pub struct DeskLoginPayload {
 pub struct WsTokenQuery {
     pub token: Option<String>,
     pub ticket: Option<String>,
+    #[serde(default)]
+    pub view: Option<String>,
 }
 
 #[derive(Clone)]
