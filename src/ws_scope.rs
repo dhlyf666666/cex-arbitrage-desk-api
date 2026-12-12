@@ -105,12 +105,14 @@ pub fn view_data_keys(view: &str) -> &'static [&'static str] {
     match view {
         "desk-live-monitor" => &[
             "live_strategies",
+            "exchange_ledger",
             "wallets",
             "positions",
             "recent_executions",
             "venue_health",
             "treasury",
         ],
+        "desk-exchange-ledger" => &["exchange_ledger", "wallets", "venue_health"],
         "desk-overview" => &[
             "treasury",
             "pnl_curve",
@@ -124,8 +126,13 @@ pub fn view_data_keys(view: &str) -> &'static [&'static str] {
         "desk-market" => &["books"],
         "desk-funding" => &["funding"],
         "desk-ws" => &["subscriptions"],
-        "desk-derivatives" => &["positions", "wallets"],
-        "desk-oms" => &["recent_executions", "dust", "discovered_triangles"],
+        "desk-derivatives" => &["positions", "wallets", "exchange_ledger"],
+        "desk-oms" => &[
+            "recent_executions",
+            "dust",
+            "discovered_triangles",
+            "exchange_ledger",
+        ],
         "desk-waterfall" => &["waterfall", "alpha_decay"],
         "desk-decay" => &["alpha_decay"],
         "desk-shields" => &["venue_health", "alerts"],

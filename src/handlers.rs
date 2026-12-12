@@ -70,6 +70,7 @@ pub fn build_desk_router(state: DeskAppState) -> Router {
         .route("/api/desk/auth/logout", post(desk_logout))
         .route("/api/desk/auth/ws-ticket", post(desk_issue_ws_ticket))
         .route("/api/desk/state", get(desk_state))
+        .route("/api/desk/exchange-ledger", get(desk_exchange_ledger))
         .route("/api/desk/fleet", get(desk_fleet))
         .route("/api/desk/export/executions.csv", get(desk_export_csv))
         .layer(axum::middleware::from_fn(desk_security_headers_middleware))
@@ -272,6 +273,29 @@ async fn desk_fleet(headers: HeaderMap, State(state): State<DeskAppState>) -> im
         .cloned()
         .unwrap_or_else(|| json!({}));
     Json(json!({ "ok": true, "fleet": fleet })).into_response()
+}
+
+/// 返回观测端已脱敏的交易所真实委托订单、成交明细与实时合约仓位快照。
+async fn desk_exchange_ledger(
+    headers: HeaderMap,
+    State(state): State<DeskAppState>,
+) -> impl IntoResponse {
+    let tok = extract_bearer_token(&headers);
+    if let Err(err) = verify_desk_session(tok.as_deref(), &state).await {
+        return err.into_response();
+    }
+    let snap = state.latest_snapshot.read();
+    let ledger = snap
+        .get("exchange_ledger")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let wallets = snap.get("wallets").cloned().unwrap_or_else(|| json!([]));
+    Json(json!({
+        "ok": true,
+        "exchange_ledger": ledger,
+        "wallets": wallets
+    }))
+    .into_response()
 }
 
 async fn desk_export_csv(
