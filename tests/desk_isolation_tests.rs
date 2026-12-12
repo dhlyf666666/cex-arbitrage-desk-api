@@ -43,7 +43,18 @@ async fn test_readonly_desk_api_enforces_bearer_sessions_and_unmounts_admin_rout
         .unwrap();
     assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
 
+    // 明细汇总需要登录，只读服务拒绝写请求。
+    for (method, status) in [("GET", StatusCode::UNAUTHORIZED), ("POST", StatusCode::METHOD_NOT_ALLOWED)] {
+        let req = Request::builder()
+            .method(method)
+            .uri("/api/desk/strategy-records")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), status);
+    }
+
     for path in [
+        "/api/admin/strategy-records",
         "/api/admin/accounts",
         "/api/admin/users",
         "/api/control/pause",

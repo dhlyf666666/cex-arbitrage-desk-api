@@ -92,6 +92,7 @@ pub fn build_desk_router(state: DeskAppState) -> Router {
         .route("/api/desk/auth/logout", post(desk_logout))
         .route("/api/desk/auth/ws-ticket", post(desk_issue_ws_ticket))
         .route("/api/desk/state", get(desk_state))
+        .route("/api/desk/strategy-records", get(desk_strategy_records))
         .route("/api/desk/exchange-ledger", get(desk_exchange_ledger))
         .route("/api/desk/fleet", get(desk_fleet))
         .route("/api/desk/export/executions.csv", get(desk_export_csv))
@@ -515,6 +516,35 @@ async fn desk_fleet(headers: HeaderMap, State(state): State<DeskAppState>) -> im
         .cloned()
         .unwrap_or_else(|| json!({}));
     Json(json!({ "ok": true, "fleet": fleet })).into_response()
+}
+
+/// 验证观测会话，按需读取脱敏后的全部策略明细，保持原有实时快照的推送大小。
+async fn desk_strategy_records(
+    headers: HeaderMap,
+    State(state): State<DeskAppState>,
+) -> impl IntoResponse {
+    const PATH: &str = "/api/v1/cluster/internal/desk-strategy-records";
+    let token = extract_bearer_token(&headers);
+    if let Err(err) = verify_desk_session(token.as_deref(), &state).await {
+        return err.into_response();
+    }
+    let url = format!("{}{PATH}", state.upstream_base);
+    let response = attach_cluster_hmac_headers(
+        state.http_client.get(url),
+        &state.cluster_secret,
+        "GET",
+        PATH,
+    )
+    .send()
+    .await;
+    if let Ok(resp) = response {
+        if resp.status().is_success() {
+            if let Ok(records) = resp.json::<Value>().await {
+                return Json(records).into_response();
+            }
+        }
+    }
+    StatusCode::BAD_GATEWAY.into_response()
 }
 
 /// 返回观测端已脱敏的交易所真实委托订单、成交明细与实时合约仓位快照。
